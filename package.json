@@ -2,7 +2,7 @@
   "name": "kotoba-local",
   "private": true,
   "packageManager": "pnpm@9.15.7",
-  "engines": { "node": ">=20.9" },
+  "engines": { "node": "24.x" },
   "scripts": {
     "setup": "node scripts/local.mjs setup",
     "model:download": "node scripts/local.mjs model:download",

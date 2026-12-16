@@ -4,7 +4,7 @@
 
 ## 安装和启动
 
-需要原生 arm64 终端、Node.js 20.9 或更新版本、pnpm 9.15.7、uv，以及 `ffmpeg` 和 `ffprobe`。可以用 `brew install ffmpeg` 安装媒体工具。uv 在项目目录中安装 Python 3.12 并创建虚拟环境。Intel Mac 可以安装界面和 API 依赖，但无法使用 MLX 推理。
+需要原生 arm64 终端、Node.js 24、pnpm 9.15.7、uv，以及 `ffmpeg` 和 `ffprobe`。使用 nvm 时，可以在项目目录运行 `nvm install` 安装并启用 Node.js 24。可以用 `brew install ffmpeg` 安装媒体工具。uv 在项目目录中安装 Python 3.12 并创建虚拟环境。Intel Mac 可以安装界面和 API 依赖，但无法使用 MLX 推理。
 
 ```sh
 pnpm run setup
