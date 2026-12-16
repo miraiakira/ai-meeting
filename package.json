@@ -1,0 +1,16 @@
+{
+  "name": "kotoba-local",
+  "private": true,
+  "packageManager": "pnpm@9.15.7",
+  "engines": { "node": ">=20.9" },
+  "scripts": {
+    "setup": "node scripts/local.mjs setup",
+    "model:download": "node scripts/local.mjs model:download",
+    "dev": "node scripts/local.mjs dev",
+    "doctor": "node scripts/local.mjs doctor",
+    "test": "node scripts/local.mjs test",
+    "check": "node scripts/local.mjs check",
+    "build": "node scripts/local.mjs build",
+    "test:real": "node scripts/local.mjs test:real"
+  }
+}
