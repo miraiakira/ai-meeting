@@ -2,13 +2,14 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from uuid import uuid4
 
 from sqlalchemy import URL, create_engine, delete, event, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import MODEL, Settings
-from app.models.database import Base, Job, ModelState, Segment
-from app.schemas.jobs import ACTIVE, RETRYABLE, WORKING
+from app.models.database import Base, Bookmark, Job, ModelState, Segment
+from app.schemas.jobs import ACTIVE, RETRYABLE, WORKING, CreateBookmark
 from app.services.audio import RATE
 from app.services.transcription import Cue
 
@@ -66,6 +67,9 @@ class Repository:
     def audio(self, key: str) -> Path:
         return self.settings.data / "results" / (key + ".wav")
 
+    def video(self, key: str) -> Path:
+        return self.settings.data / "results" / (key + ".mp4")
+
     def partial(self, key: str) -> Path:
         return self.settings.data / "temp" / (key + ".wav.part")
 
@@ -98,6 +102,47 @@ class Repository:
             job = self.lookup(session, key)
             segments = list(session.scalars(select(Segment).where(Segment.job_id == key).order_by(Segment.id)))
             return job, segments
+
+    def job_bookmarks(self, key: str) -> list[Bookmark]:
+        with self.sessions() as session:
+            return list(session.scalars(select(Bookmark).where(Bookmark.job_id == key)))
+
+    def bookmarks(self) -> list[tuple[Bookmark, Job]]:
+        with self.sessions() as session:
+            stmt = select(Bookmark, Job).join(Job).order_by(Bookmark.created_at.desc(), Bookmark.id)
+            return list(session.execute(stmt).tuples())
+
+    @staticmethod
+    def bookmark_at(session: Session, segment: Segment) -> Bookmark | None:
+        return session.scalar(select(Bookmark).where(
+            Bookmark.job_id == segment.job_id, Bookmark.start == segment.start, Bookmark.end == segment.end,
+        ))
+
+    def add_bookmark(self, key: str, segment_id: int, payload: CreateBookmark) -> Bookmark:
+        with self.write() as session:
+            segment = session.get(Segment, (key, segment_id))
+            if segment is None:
+                raise Missing()
+            if (segment.start, segment.end) != (payload.start, payload.end):
+                raise Conflict("片段的时间已改变，请刷新逐字稿再收藏。")
+            bookmark = self.bookmark_at(session, segment)
+            if bookmark is None:
+                bookmark = Bookmark(id=str(uuid4()), job_id=key, start=segment.start, end=segment.end,
+                                    text=segment.text, note=payload.note.strip(), created_at=time.time())
+                session.add(bookmark)
+            return bookmark
+
+    def edit_bookmark(self, key: str, note: str) -> Bookmark:
+        with self.write() as session:
+            bookmark = session.get(Bookmark, key)
+            if bookmark is None:
+                raise Missing()
+            bookmark.note = note.strip()
+            return bookmark
+
+    def remove_bookmark(self, key: str) -> None:
+        with self.write() as session:
+            session.execute(delete(Bookmark).where(Bookmark.id == key))
 
     def recover(self) -> None:
         with self.write() as session:
@@ -210,6 +255,9 @@ class Repository:
             if segment.text != content:
                 segment.text = content
                 segment.ruby = []
+                bookmark = self.bookmark_at(session, segment)
+                if bookmark is not None:
+                    bookmark.text = content
             job.updated_at = time.time()
             return segment
 
@@ -218,7 +266,7 @@ class Repository:
             job = self.lookup(session, key)
             if job.status in ACTIVE:
                 raise Conflict("请先取消任务并等待停止。")
-            for path in (self.audio(key), self.partial(key), self.source(job)):
+            for path in (self.audio(key), self.video(key), self.partial(key), self.source(job)):
                 path.unlink(missing_ok=True)
             session.delete(job)
 

@@ -17,11 +17,16 @@ from app.models.database import Job
 from app.repositories.jobs import Conflict, Missing, Repository
 from app.schemas.jobs import (
     ACTIVE,
+    BookmarkView,
+    CreateBookmark,
     CueView,
+    EditBookmark,
     EditSegment,
-    JobDetail,
     JobView,
+    SavedBookmarkView,
     SegmentReading,
+    TranscriptDetail,
+    VideoView,
     detail,
     job_info,
 )
@@ -30,6 +35,7 @@ from app.services.export import ExportFormat, render
 from app.services.model_manager import model_info, ruby_info, ruby_ready
 from app.services.readings import annotated_tokens, reading_tokenizer
 from app.services.transcription import MAX_VOCABULARY_CHARS, Vocabulary
+from app.services.video import VideoPlayback
 
 
 def worker_online(repo: Repository) -> bool:
@@ -43,7 +49,7 @@ def worker_online(repo: Repository) -> bool:
     return False
 
 
-def router(repo: Repository) -> APIRouter:
+def router(repo: Repository, video: VideoPlayback) -> APIRouter:
     routes = APIRouter(prefix="/api")
 
     @routes.get("/health")
@@ -153,9 +159,32 @@ def router(repo: Repository) -> APIRouter:
             staging.unlink(missing_ok=True)
         return job_info(job)
 
-    @routes.get("/transcriptions/{key}", response_model=JobDetail)
-    def transcription(key: UUID) -> JobDetail:
-        return detail(*repo.details(str(key)))
+    @routes.get("/transcriptions/{key}", response_model=TranscriptDetail)
+    def transcription(key: UUID) -> TranscriptDetail:
+        job = detail(*repo.details(str(key)))
+        return TranscriptDetail(**job.model_dump(), bookmarks=[
+            BookmarkView.model_validate(bookmark) for bookmark in repo.job_bookmarks(str(key))
+        ])
+
+    @routes.get("/bookmarks", response_model=list[SavedBookmarkView])
+    def bookmarks() -> list[SavedBookmarkView]:
+        return [SavedBookmarkView(
+            **BookmarkView.model_validate(bookmark).model_dump(),
+            job_id=job.id, file_name=job.file_name, duration=job.duration, audio_available=job.total_frames > 0,
+        ) for bookmark, job in repo.bookmarks()]
+
+    @routes.post("/transcriptions/{key}/segments/{segment_id}/bookmark", response_model=BookmarkView)
+    def add_bookmark(key: UUID, segment_id: int, payload: CreateBookmark) -> BookmarkView:
+        return BookmarkView.model_validate(repo.add_bookmark(str(key), segment_id, payload))
+
+    @routes.patch("/bookmarks/{key}", response_model=BookmarkView)
+    def edit_bookmark(key: UUID, payload: EditBookmark) -> BookmarkView:
+        return BookmarkView.model_validate(repo.edit_bookmark(str(key), payload.note))
+
+    @routes.delete("/bookmarks/{key}", status_code=204)
+    def remove_bookmark(key: UUID) -> Response:
+        repo.remove_bookmark(str(key))
+        return Response(status_code=204)
 
     @routes.get("/transcriptions/{key}/readings", response_model=list[SegmentReading])
     def transcription_readings(key: UUID) -> list[SegmentReading]:
@@ -177,6 +206,7 @@ def router(repo: Repository) -> APIRouter:
             repo.remove(str(key))
         except OSError:
             raise HTTPException(507, "无法删除本地文件，请检查数据目录的权限。") from None
+        video.forget(str(key))
         return Response(status_code=204)
 
     @routes.post("/transcriptions/{key}/cancel", response_model=JobView)
@@ -217,6 +247,23 @@ def router(repo: Repository) -> APIRouter:
         if not audio.is_file():
             raise HTTPException(404, "播放音轨尚未生成。")
         return FileResponse(audio, media_type="audio/wav")
+
+    @routes.post("/transcriptions/{key}/video/prepare", response_model=VideoView)
+    def prepare_video(key: UUID) -> VideoView:
+        return video.prepare(repo.get(str(key)))
+
+    @routes.get("/transcriptions/{key}/video/status", response_model=VideoView)
+    def video_status(key: UUID) -> VideoView:
+        repo.get(str(key))
+        return video.status(str(key))
+
+    @routes.api_route("/transcriptions/{key}/video", methods=["GET", "HEAD"])
+    def playback_video(key: UUID) -> FileResponse:
+        repo.get(str(key))
+        ready = video.ready_file(str(key))
+        if ready is None or not ready.path.is_file():
+            raise HTTPException(404, "播放视频尚未准备好。")
+        return FileResponse(ready.path, media_type=ready.media_type)
 
     @routes.get("/transcriptions/{key}/export")
     def export(key: UUID, format: ExportFormat = "txt") -> Response:

@@ -50,6 +50,41 @@ class JobDetail(JobView):
     segments: list[CueView]
 
 
+class BookmarkView(CamelModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    start: float
+    end: float
+    text: str
+    note: str
+
+
+class SavedBookmarkView(BookmarkView):
+    job_id: str
+    file_name: str
+    duration: float
+    audio_available: bool
+
+
+class TranscriptDetail(JobDetail):
+    bookmarks: list[BookmarkView]
+
+
+class VideoView(CamelModel):
+    status: Literal["idle", "preparing", "ready", "audio-only", "failed"]
+    audio_offset: float = 0.0
+    error: str | None = None
+
+
+class EditBookmark(BaseModel):
+    note: str = Field(max_length=2_000)
+
+
+class CreateBookmark(EditBookmark):
+    start: float = Field(ge=0, allow_inf_nan=False)
+    end: float = Field(gt=0, allow_inf_nan=False)
+
+
 class ReadingToken(BaseModel):
     text: str
     kana: str | None = None

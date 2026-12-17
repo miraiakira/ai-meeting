@@ -2,36 +2,44 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { type FormEvent, memo, useCallback, useEffect, useRef, useState } from "react";
 import {
-  AudioLines, Check, ChevronDown, Clipboard, Download, FileAudio, LoaderCircle, Pause, Pencil,
-  Play, Repeat2, RotateCcw, Search, Square, Trash2, X,
+  Bookmark as BookmarkIcon, Check, ChevronDown, Clipboard, Download, FileAudio, LoaderCircle, Pencil,
+  ListVideo, Play, Repeat2, RotateCcw, Search, Square, Trash2, X,
 } from "lucide-react";
+import { type LoopRange, loopRange, playMedia, Player } from "@/components/audio-player";
+import { BookmarkEditor } from "@/components/bookmark-editor";
 import { Alert, PageHead, StatusTag } from "@/components/workspace";
 import { TranscriptText } from "@/components/transcript-text";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import {
-  type Detail, type Job, type ReadingToken, type Segment, type SegmentReading, active, api, errorText, modelLabel, url,
+  type Bookmark, type Detail, type Job, type ReadingToken, type Segment, type SegmentReading, type VideoState,
+  active, api, ApiError, editBookmark, errorText, modelLabel, removeBookmark, url,
 } from "@/lib/api";
-import { bytes, clock, cn, dateTime, shortTime } from "@/lib/utils";
+import { bytes, clock, cn, dateTime } from "@/lib/utils";
 
 const formats = [
   ["txt", "TXT 纯文本"], ["timestamped", "TXT 带时间戳"], ["json", "JSON"],
   ["srt", "SRT 字幕"], ["vtt", "VTT 字幕"], ["md", "Markdown"],
 ] as const;
 
-const LOOP_PADDING = 0.25;
-type SegmentLoop = { segmentId: number; start: number; end: number };
+const rangeKey = ({ start, end }: LoopRange) => `${start}:${end}`;
+type Seek = (seconds: number, playback?: "play" | "pause") => void;
 
-function playAudio(audio: HTMLAudioElement, setError: (message: string) => void) {
-  void audio.play().catch((error: unknown) => {
-    if (error instanceof DOMException && error.name === "AbortError") return;
-    setError("无法播放音轨。");
-  });
+function activeSegment(segments: Segment[], time: number) {
+  let left = 0;
+  let right = segments.length;
+  while (left < right) {
+    const middle = Math.floor((left + right) / 2);
+    if (segments[middle].start <= time) left = middle + 1;
+    else right = middle;
+  }
+  const segment = segments[left - 1];
+  return segment && time < segment.end ? segment.id : undefined;
 }
 
-export function JobPage({ id }: { id: string }) {
+export function JobPage({ id, bookmarkId }: { id: string; bookmarkId?: string }) {
   const router = useRouter();
   const path = `/transcriptions/${id}`;
   const [job, setJob] = useState<Detail>();
@@ -41,9 +49,24 @@ export function JobPage({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
   const [confirmation, setConfirmation] = useState<"delete" | "retry">();
   const [time, setTime] = useState(0);
-  const [loop, setLoop] = useState<SegmentLoop>();
-  const player = useRef<HTMLAudioElement>(null);
+  const [loop, setLoop] = useState<LoopRange & { segmentId: number }>();
+  const [playing, setPlaying] = useState(false);
+  const [video, setVideo] = useState<VideoState>();
+  const [videoAttempt, setVideoAttempt] = useState(0);
+  const player = useRef<HTMLMediaElement>(null);
+  const located = useRef<string>(undefined);
   const running = Boolean(job && active(job.status));
+  const videoCandidate = Boolean(job && (/\.(mp4|mov|webm)$/i.test(job.fileName) ||
+    ["MP4 / MOV", "MOV", "WebM / Matroska"].includes(job.mediaFormat)));
+  const videoReady = video?.status === "ready";
+  const offset = videoReady ? video.audioOffset : 0;
+  const duration = job?.duration ?? 0;
+  const source = job?.bookmarks.find((bookmark) => bookmark.id === bookmarkId);
+  const sourceStart = source?.start;
+  const contextSegmentId = source && (
+    job?.segments.find((segment) => rangeKey(segment) === rangeKey(source)) ??
+    job?.segments.find((segment) => segment.start < source.end && segment.end > source.start)
+  )?.id;
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -59,6 +82,43 @@ export function JobPage({ id }: { id: string }) {
     void Promise.resolve().then(() => refresh(controller.signal));
     return () => controller.abort();
   }, [refresh]);
+
+  useEffect(() => {
+    if (!videoCandidate) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function check(prepare: boolean) {
+      try {
+        const status = await api<VideoState>(`${path}/video/${prepare ? "prepare" : "status"}`, {
+          signal: controller.signal, method: prepare ? "POST" : "GET",
+        });
+        if (controller.signal.aborted) return;
+        setVideo(status);
+        if (status.status === "preparing" || status.status === "idle") {
+          timer = setTimeout(() => void check(status.status === "idle"), 650);
+        }
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        const message = err instanceof ApiError && err.status === 404 && err.message === "Not Found"
+          ? "本地服务尚未加载视频播放功能。请重启拾音，再打开这份转写。"
+          : errorText(err);
+        setVideo({ status: "failed", audioOffset: 0, error: message });
+      }
+    }
+    void check(true);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [path, videoAttempt, videoCandidate]);
+
+  useEffect(() => {
+    if (!bookmarkId || sourceStart === undefined || located.current === bookmarkId) return;
+    const media = player.current;
+    if (!media) return;
+    located.current = bookmarkId;
+    media.currentTime = sourceStart + offset;
+    const target = document.getElementById(contextSegmentId === undefined ? "playback" : `segment-${contextSegmentId}`);
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "center" });
+  }, [bookmarkId, contextSegmentId, job?.audioAvailable, offset, sourceStart, videoReady]);
 
   useEffect(() => {
     if (!running) return;
@@ -93,47 +153,70 @@ export function JobPage({ id }: { id: string }) {
       setJob((existing) => ({
         ...updated,
         segments: name === "retry" && existing?.status === "completed" ? [] : existing?.segments ?? [],
+        bookmarks: existing?.bookmarks ?? [],
       }));
     } catch (err) {
       setError(errorText(err));
     } finally { setBusy(false); }
   }
 
-  const seek = (seconds: number, play = false) => {
-    const audio = player.current;
-    if (!audio) return;
+  const seek: Seek = useCallback((seconds, playback) => {
+    const media = player.current;
+    if (!media) return;
     setLoop(undefined);
-    audio.currentTime = seconds;
+    if (playback === "pause") media.pause();
+    media.currentTime = seconds + offset;
     setTime(seconds);
-    if (play) playAudio(audio, setPlayError);
-  };
+    if (playback === "play") playMedia(media, setPlayError);
+  }, [offset]);
 
-  function toggleLoop(segment: Segment) {
+  const toggleLoop = useCallback((segment: Segment) => {
     if (loop?.segmentId === segment.id) {
       setLoop(undefined);
       return;
     }
-    const audio = player.current;
-    if (!audio || !job) return;
-    const duration = Number.isFinite(audio.duration) ? audio.duration : job.duration;
-    const start = Math.max(0, segment.start - LOOP_PADDING);
-    const end = Math.min(duration, segment.end + LOOP_PADDING);
-    if (end <= start) return;
-    setLoop({ segmentId: segment.id, start, end });
-    audio.currentTime = start;
-    setTime(start);
-    playAudio(audio, setPlayError);
-  }
+    const media = player.current;
+    if (!media) return;
+    const available = Number.isFinite(media.duration) ? media.duration - offset : duration;
+    const range = loopRange(segment, available);
+    if (!range) return;
+    setLoop({ segmentId: segment.id, ...range });
+    media.currentTime = range.start + offset;
+    setTime(range.start);
+    playMedia(media, setPlayError);
+  }, [duration, loop?.segmentId, offset]);
 
-  async function save(id: number, text: string) {
+  const save = useCallback(async (id: number, text: string) => {
     const segment = await api<Segment>(`${path}/segments/${id}`, {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }),
     });
     setJob((existing) => existing && {
       ...existing, segments: existing.segments.map((item) => item.id === id ? segment : item),
+      bookmarks: existing.bookmarks.map((item) => rangeKey(item) === rangeKey(segment)
+        ? { ...item, text: segment.text } : item),
     });
     setNotice("修改已保存");
-  }
+  }, [path]);
+
+  const saveBookmark = useCallback(async (segment: Segment, existing: Bookmark | undefined, note: string) => {
+    const bookmark = existing ? await editBookmark(existing.id, note)
+      : await api<Bookmark>(`${path}/segments/${segment.id}/bookmark`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ start: segment.start, end: segment.end, note }),
+      });
+    setJob((current) => current && {
+      ...current, bookmarks: [...current.bookmarks.filter((item) => item.id !== bookmark.id), bookmark],
+    });
+    setNotice(existing ? "备注已保存" : "片段已收藏");
+  }, [path]);
+
+  const deleteBookmark = useCallback(async (bookmark: Bookmark) => {
+    await removeBookmark(bookmark.id);
+    setJob((current) => current && {
+      ...current, bookmarks: current.bookmarks.filter((item) => item.id !== bookmark.id),
+    });
+    setNotice("已取消收藏");
+  }, []);
 
   if (!job) return error ? <Alert>{error}</Alert> : <div className="loading"><LoaderCircle size={18} className="spin" /> 正在读取转写详情</div>;
   return <>
@@ -160,12 +243,22 @@ export function JobPage({ id }: { id: string }) {
         <RotateCcw size={14} /> {job.processedDuration ? "继续转写" : "重新转写"}
       </Button>}
     </Card>}
-    {job.audioAvailable && <Player path={path} player={player} time={time} total={job.duration}
+    {videoCandidate && (!video || video.status === "idle" || video.status === "preparing") &&
+      <div className="loading" role="status"><LoaderCircle size={17} className="spin" /> 正在准备视频播放</div>}
+    {video?.status === "failed" && <div className="button-row video-error">
+      <Alert>{video.error}</Alert>
+      <Button variant="outline" size="sm" onClick={() => { setVideo(undefined); setVideoAttempt((value) => value + 1); }}>
+        重试准备视频
+      </Button>
+    </div>}
+    {(job.audioAvailable || videoReady) && <Player path={path} mediaRef={player} time={time} total={job.duration}
       setTime={setTime} seek={seek} loop={loop} clearLoop={() => setLoop(undefined)}
+      video={videoReady ? { offset, segments: job.segments } : undefined} onPlayingChange={setPlaying}
       error={playError} setError={setPlayError} />}
     {(job.segments.length > 0 || job.status === "completed") && <Transcript key={job.id} job={job} path={path}
-      time={time} seek={seek} loopSegmentId={loop?.segmentId} toggleLoop={toggleLoop}
-      save={save} setNotice={setNotice} />}
+      activeId={loop?.segmentId ?? activeSegment(job.segments, time)} playing={playing} video={videoReady}
+      seek={seek} loopSegmentId={loop?.segmentId} toggleLoop={toggleLoop}
+      save={save} saveBookmark={saveBookmark} deleteBookmark={deleteBookmark} setNotice={setNotice} />}
     {notice && <div className="notice" role="status"><Check size={16} /> {notice}</div>}
     {!running && <div className="detail-bottom">
       <Link className={buttonVariants({ variant: "ghost", size: "sm" })} href="/history">返回转写历史</Link>
@@ -189,7 +282,7 @@ function Confirm({ mode, close, proceed }: {
   return <dialog className="confirm" ref={dialog} aria-labelledby="confirm-title"
     onCancel={(event) => { event.preventDefault(); close(); }}>
     <h2 id="confirm-title">{mode === "delete" ? "删除这条转写记录？" : "重新转写这份录音？"}</h2>
-    <p>{mode === "delete" ? "拾音中的原始文件副本、播放音轨及逐字稿会被永久删除。"
+    <p>{mode === "delete" ? "拾音中的原始文件副本、播放媒体、逐字稿及这份录音的收藏会被永久删除。"
       : "当前逐字稿和手动修改将被新的转写结果替换。"}</p>
     <div className="button-row">
       <Button variant="outline" onClick={close} autoFocus>取消</Button>
@@ -198,91 +291,23 @@ function Confirm({ mode, close, proceed }: {
   </dialog>;
 }
 
-function Player({ path, player, time, total, setTime, seek, loop, clearLoop, error, setError }: {
-  path: string; player: React.RefObject<HTMLAudioElement | null>; time: number; total: number;
-  setTime: (time: number) => void; seek: (time: number) => void;
-  loop: SegmentLoop | undefined; clearLoop: () => void; error: string; setError: (error: string) => void;
-}) {
-  const [playing, setPlaying] = useState(false);
-  const [speed, setSpeed] = useState(1);
-  const rewindLoop = useCallback((audio: HTMLAudioElement, ended = false) => {
-    if (!loop || audio.seeking || (audio.paused && !ended)) return false;
-    const end = Number.isFinite(audio.duration) ? Math.min(loop.end, audio.duration) : loop.end;
-    if (end <= loop.start || (!ended && audio.currentTime < end)) return false;
-    audio.currentTime = loop.start;
-    setTime(loop.start);
-    if (ended) playAudio(audio, setError);
-    return true;
-  }, [loop, setError, setTime]);
-
-  useEffect(() => {
-    const audio = player.current;
-    if (!loop || !playing || !audio) return;
-    // Check the boundary between timeupdate events while this tab is visible.
-    const check = () => {
-      if (audio.paused) return;
-      rewindLoop(audio);
-      frame = requestAnimationFrame(check);
-    };
-    let frame = requestAnimationFrame(check);
-    return () => cancelAnimationFrame(frame);
-  }, [loop, player, playing, rewindLoop]);
-
-  function toggle() {
-    const audio = player.current;
-    if (!audio) return;
-    if (!audio.paused) audio.pause();
-    else playAudio(audio, setError);
-  }
-
-  return <Card className="audio-card">
-    <audio ref={player} src={url(`${path}/audio`)} preload="metadata"
-      onPlay={() => { setPlaying(true); setError(""); }}
-      onPause={() => setPlaying(false)}
-      onEnded={(event) => { if (!rewindLoop(event.currentTarget, true)) setPlaying(false); }}
-      onTimeUpdate={(event) => {
-        const audio = event.currentTarget;
-        if (!rewindLoop(audio)) setTime(audio.currentTime);
-      }}
-      onError={() => setError("无法读取播放音轨。")} />
-    <div className="card-heading">
-      <span className="section-icon"><AudioLines size={19} /></span><h2>播放音轨</h2>
-      {loop && <Button className="stop-loop" variant="outline" size="sm" onClick={clearLoop}>
-        <Repeat2 size={15} /> 结束循环
-      </Button>}
-    </div>
-    <div className="audio-controls">
-      <Button size="icon" className="play-button" aria-label={playing ? "暂停" : "播放"} onClick={toggle}>
-        {playing ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" />}
-      </Button>
-      <span className="player-time">{shortTime(time)}</span>
-      <input type="range" min={0} max={total || 1} step={0.05} value={Math.min(total, time)}
-        onChange={(event) => seek(Number(event.target.value))} aria-label="播放进度" />
-      <span className="player-time">{shortTime(total)}</span>
-      <select aria-label="播放速度" value={speed} onChange={(event) => {
-        const value = Number(event.target.value);
-        setSpeed(value);
-        if (player.current) player.current.playbackRate = value;
-      }}>
-        {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((value) => <option key={value} value={value}>{value}×</option>)}
-      </select>
-    </div>
-    {error && <Alert>{error}</Alert>}
-  </Card>;
-}
-
-function Transcript({ job, path, time, seek, loopSegmentId, toggleLoop, save, setNotice }: {
-  job: Detail; path: string; time: number; seek: (seconds: number, play: boolean) => void;
+const Transcript = memo(function Transcript({ job, path, activeId, playing, video, seek, loopSegmentId, toggleLoop,
+  save, saveBookmark, deleteBookmark, setNotice }: {
+  job: Detail; path: string; activeId?: number; playing: boolean; video: boolean; seek: Seek;
   loopSegmentId: number | undefined; toggleLoop: (segment: Segment) => void;
-  save: (id: number, text: string) => Promise<void>; setNotice: (notice: string) => void;
+  save: (id: number, text: string) => Promise<void>;
+  saveBookmark: (segment: Segment, existing: Bookmark | undefined, note: string) => Promise<void>;
+  deleteBookmark: (bookmark: Bookmark) => Promise<void>; setNotice: (notice: string) => void;
 }) {
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<number>();
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [bookmarking, setBookmarking] = useState<Segment>();
   const [splitWords, setSplitWords] = useState(true);
   const [showKana, setShowKana] = useState(true);
+  const [follow, setFollow] = useState(true);
   const [readingError, setReadingError] = useState("");
   const [readingAttempt, setReadingAttempt] = useState(0);
   const [reading, setReading] = useState<{
@@ -290,12 +315,28 @@ function Transcript({ job, path, time, seek, loopSegmentId, toggleLoop, save, se
     byId: Map<number, { text: string; tokens: ReadingToken[] }>;
   }>();
   const exports = useRef<HTMLDetailsElement>(null);
+  const segmentList = useRef<HTMLOListElement>(null);
   const editable = job.status === "completed";
   const term = query.trim().toLocaleLowerCase();
   const transcript = job.segments;
   const segments = transcript.filter((segment) => segment.text.toLocaleLowerCase().includes(term));
+  const bookmarks = new Map(job.bookmarks.map((bookmark) => [rangeKey(bookmark), bookmark]));
+  const editingBookmark = bookmarking && bookmarks.get(rangeKey(bookmarking));
   const showReading = splitWords || showKana;
   const loadingReading = showReading && transcript.length > 0 && reading?.segments !== transcript;
+  const canPlay = job.audioAvailable || video;
+
+  useEffect(() => {
+    if (!video || !follow || !playing || activeId === undefined || editing !== undefined || bookmarking) return;
+    const list = segmentList.current;
+    const row = list?.querySelector(`#segment-${activeId}`);
+    if (!list || !row) return;
+    const frame = list.getBoundingClientRect();
+    const line = row.getBoundingClientRect();
+    if (line.top < frame.top || line.bottom > frame.bottom) {
+      list.scrollTop += line.top - frame.top - Math.max(0, (frame.height - line.height) / 2);
+    }
+  }, [activeId, bookmarking, editing, follow, playing, reading, term, video]);
 
   useEffect(() => {
     if (!loadingReading) return;
@@ -369,6 +410,8 @@ function Transcript({ job, path, time, seek, loopSegmentId, toggleLoop, save, se
           假名注音
         </Button>
       </div>}
+      {video && transcript.length > 0 && <Button variant="outline" size="sm" className="follow-transcript"
+        aria-pressed={follow} onClick={() => setFollow(!follow)}><ListVideo size={15} /> 跟随播放</Button>}
       <span>{term ? `${segments.length} 条匹配` : `${transcript.length} 个片段`}</span>
     </div>
     {loadingReading && !readingError && <div className="reading-status" role="status">
@@ -379,18 +422,21 @@ function Transcript({ job, path, time, seek, loopSegmentId, toggleLoop, save, se
       <Button variant="outline" size="sm" onClick={retryReadings}>重试</Button>
     </div>}
     {error && <Alert>{error}</Alert>}
-    {segments.length ? <ol className="segments">
+    {segments.length ? <ol ref={segmentList} className={cn("segments", video && "scrolling-transcript")}
+      aria-label="转写片段" tabIndex={video ? 0 : undefined}>
       {segments.map((segment) => {
         const analysis = showReading ? reading?.byId.get(segment.id) : undefined;
         const looping = loopSegmentId === segment.id;
-        const highlighted = loopSegmentId === undefined ? time >= segment.start && time < segment.end : looping;
-        return <li key={segment.id} className={cn("segment", highlighted && "active-segment")}>
+        const highlighted = activeId === segment.id;
+        const saved = bookmarks.has(rangeKey(segment));
+        return <li id={`segment-${segment.id}`} tabIndex={-1} key={segment.id}
+          className={cn("segment", highlighted && "active-segment")}>
           <div className="segment-timing">
-            <button type="button" className="timestamp" onClick={() => seek(segment.start, true)}
-              disabled={!job.audioAvailable} aria-label={`播放 ${clock(segment.start)}`}>
+            <button type="button" className="timestamp" onClick={() => seek(segment.start, "play")}
+              disabled={!canPlay} aria-label={`播放 ${clock(segment.start)}`}>
               <Play size={13} /> <span>{clock(segment.start)} – {clock(segment.end)}</span>
             </button>
-            <Button className="segment-loop" variant="ghost" size="icon" disabled={!job.audioAvailable}
+            <Button className="segment-loop" variant="ghost" size="icon" disabled={!canPlay}
               aria-label={`循环播放 ${clock(segment.start)}`} aria-pressed={looping}
               title={looping ? "结束循环" : "循环播放"} onClick={() => toggleLoop(segment)}>
               <Repeat2 size={15} />
@@ -404,13 +450,24 @@ function Transcript({ job, path, time, seek, loopSegmentId, toggleLoop, save, se
               <Button type="submit" size="sm" disabled={saving}><Check size={15} /> 保存修改</Button>
             </div>
           </form> : <TranscriptText text={segment.text} term={term} splitWords={splitWords} showKana={showKana}
+            onActivate={video ? () => seek(segment.start, "pause") : undefined}
             tokens={analysis?.text === segment.text ? analysis.tokens : undefined} />}
-          {editable && editing !== segment.id && <Button variant="ghost" size="icon" aria-label="编辑片段"
-            title="编辑片段" disabled={saving} onClick={() => { setEditing(segment.id); setDraft(segment.text); }}>
-            <Pencil size={15} />
-          </Button>}
+          {editing !== segment.id && <div className="segment-actions">
+            <Button variant="ghost" size="icon" className={saved ? "saved-segment" : undefined}
+              aria-label={saved ? "编辑收藏" : "收藏片段"} title={saved ? "编辑收藏" : "收藏片段"}
+              onClick={() => setBookmarking(segment)}>
+              <BookmarkIcon size={16} fill={saved ? "currentColor" : "none"} />
+            </Button>
+            {editable && <Button variant="ghost" size="icon" aria-label="编辑片段"
+              title="编辑片段" disabled={saving} onClick={() => { setEditing(segment.id); setDraft(segment.text); }}>
+              <Pencil size={15} />
+            </Button>}
+          </div>}
         </li>;
       })}
     </ol> : <div className="list-empty">{term ? "没有匹配的片段。" : "音轨中没有识别出语音片段。"}</div>}
+    {bookmarking && <BookmarkEditor text={bookmarking.text} note={editingBookmark?.note ?? ""}
+      close={() => setBookmarking(undefined)} save={(note) => saveBookmark(bookmarking, editingBookmark, note)}
+      remove={editingBookmark && (() => deleteBookmark(editingBookmark))} />}
   </Card>;
-}
+});

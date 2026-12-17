@@ -1,6 +1,7 @@
 import json
 import subprocess
 import threading
+import time
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -191,6 +192,43 @@ def test_japanese_readings_follow_saved_transcript(client, tmp_path):
     assert tokens[0] == {"text": "京都", "kana": "きょうと"}
 
 
+def test_bookmarks_follow_audio_across_retranscription(client, tmp_path):
+    api, repo = client
+    key = upload(api, wav(tmp_path / "bookmarked.wav", 1))["id"]
+    path = f"/api/transcriptions/{key}"
+    run_next(repo, FixtureProvider(), key)
+    create = f"{path}/segments/1/bookmark"
+    payload = {"start": 0.25, "end": 0.65, "note": "  助词を確認  "}
+    assert api.post(create, json={**payload, "end": 0.75}).status_code == 409
+    bookmark = api.post(create, json=payload).json()
+    assert bookmark["note"] == "助词を確認"
+    saved = f"/api/bookmarks/{bookmark['id']}"
+    assert api.patch(saved, json={"note": "再听一遍"}).json()["note"] == "再听一遍"
+    assert api.post(create, json=payload).json()["note"] == "再听一遍"
+
+    assert api.patch(f"{path}/segments/1", json={"text": "京都で会議です。"}).status_code == 200
+    assert api.post(f"{path}/retry").status_code == 200
+    assert api.get(path).json()["segments"] == []
+    [item] = api.get("/api/bookmarks").json()
+    assert (item["jobId"], item["start"], item["end"]) == (key, 0.25, 0.65)
+    assert item["text"] == "京都で会議です。"
+    assert item["note"] == "再听一遍"
+    assert item["audioAvailable"]
+    claimed = repo.claim()
+    assert claimed is not None and claimed.id == key
+    repo.prepared(key, RATE)
+    assert repo.checkpoint(key, 0, RATE, [Cue(0.3, 0.7, "別の区切り。")], 0.1)
+    [item] = api.get(path).json()["bookmarks"]
+    assert (item["id"], item["start"], item["end"]) == (bookmark["id"], 0.25, 0.65)
+    assert api.post(create, json=payload).status_code == 409
+
+    assert api.delete(saved).status_code == 204
+    assert api.get(path).json()["bookmarks"] == []
+    assert api.post(create, json={**payload, "start": 0.3, "end": 0.7}).status_code == 200
+    assert api.delete(path).status_code == 204
+    assert api.get("/api/bookmarks").json() == []
+
+
 def test_worker_failure_and_restart_recover(client, tmp_path):
     api, repo = client
     key = upload(api, wav(tmp_path / "restart.wav", 49))["id"]
@@ -237,7 +275,8 @@ def test_local_origin_and_invalid_media_rejected(client, tmp_path):
     assert repo.source(repo.get(traversal["id"])).name == traversal["id"] + ".wav"
 
 
-def test_ffmpeg_extracts_video_audio(tmp_path):
+def test_ffmpeg_extracts_video_audio_and_prepares_compatible_playback(client, tmp_path):
+    api, repo = client
     video = tmp_path / "会議 test.mp4"
     subprocess.run(
         ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=48x48:r=12",
@@ -249,6 +288,29 @@ def test_ffmpeg_extracts_video_audio(tmp_path):
     assert normalize(video, output, 10, lambda: False) / RATE == pytest.approx(2, abs=0.08)
     with wave.open(str(output), "rb") as result:
         assert (result.getnchannels(), result.getframerate(), result.getsampwidth()) == (1, RATE, 2)
+
+    job = upload(api, video, video.name)
+    path = f"/api/transcriptions/{job['id']}"
+    assert api.get(f"{path}/video/status").json()["status"] == "idle"
+    assert api.post(f"{path}/video/prepare").status_code == 200
+    assert api.post(f"{path}/video/prepare").status_code == 200
+    deadline = time.monotonic() + 10
+    while (state := api.get(f"{path}/video/status").json())["status"] == "preparing":
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    assert state == {"status": "ready", "audioOffset": 0, "error": None}
+    assert api.head(f"{path}/video").headers["accept-ranges"] == "bytes"
+    media = api.get(f"{path}/video", headers={"Range": "bytes=0-15"})
+    assert media.status_code == 206 and media.headers["content-type"] == "video/mp4"
+    assert b"ftyp" in media.content
+    cached = repo.video(job["id"])
+    codec = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                     "stream=codec_name", "-of", "csv=p=0", str(cached)], text=True)
+    assert codec.strip() == "h264"
+    run_next(repo, FixtureProvider(), job["id"])
+    assert api.get(f"{path}/audio").status_code == 200
+    assert api.delete(path).status_code == 204
+    assert not cached.exists()
 
 
 def test_real_two_hour_media_chunk_offsets(tmp_path):

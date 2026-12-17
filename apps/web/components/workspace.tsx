@@ -4,24 +4,26 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type ComponentType, type ReactNode, useEffect, useRef, useState } from "react";
 import {
-  ArrowDownToLine, ArrowLeft, ArrowRight, AudioLines, Check, ChevronLeft, ChevronRight, CirclePlus,
+  ArrowDownToLine, ArrowLeft, ArrowRight, AudioLines, Bookmark, Check, ChevronLeft, ChevronRight, CirclePlus,
   Cpu, FileAudio, FileClock, FolderOpen, HardDrive, Headphones, Info, LoaderCircle, Monitor,
   Moon, Plus, Search, Settings2, ShieldCheck, Sun, UploadCloud, X,
 } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { JobPage } from "@/components/job-page";
+import { BookmarksPage } from "@/components/bookmarks-page";
 import {
   type Job, type Model, type ModelFiles, type ModelName, type Status, type System,
   api, errorText, modelNames, statusLabels, upload,
 } from "@/lib/api";
 import { bytes, cn, dateTime, shortTime } from "@/lib/utils";
 
-type Page = "new" | "history" | "models" | "settings" | "detail";
+type Page = "new" | "history" | "bookmarks" | "models" | "settings" | "detail";
 
 const navigation = [
   { page: "new", href: "/", title: "新建转写", icon: CirclePlus },
   { page: "history", href: "/history", title: "转写历史", icon: FileClock },
+  { page: "bookmarks", href: "/bookmarks", title: "片段收藏", icon: Bookmark },
   { page: "models", href: "/models", title: "模型管理", icon: Cpu },
   { page: "settings", href: "/settings", title: "系统设置", icon: Settings2 },
 ] as const;
@@ -49,7 +51,7 @@ export function useLocal<T>(path: string, interval?: number) {
     void load();
     return () => { controller.abort(); clearTimeout(timer); };
   }, [path, interval, version]);
-  return { data, error, refresh: () => setVersion((current) => current + 1) };
+  return { data, error, setData, refresh: () => setVersion((current) => current + 1) };
 }
 
 export function StatusTag({ status, cancelling }: { status: Status; cancelling?: boolean }) {
@@ -100,7 +102,7 @@ function useTheme() {
   return { theme, dark };
 }
 
-export function Workspace({ page, jobId }: { page: Page; jobId?: string }) {
+export function Workspace({ page, jobId, bookmarkId }: { page: Page; jobId?: string; bookmarkId?: string }) {
   const { dark } = useTheme();
   const health = useLocal<{ workerOnline: boolean }>("/health", 3000);
   const online = health.error ? false : health.data?.workerOnline;
@@ -135,7 +137,8 @@ export function Workspace({ page, jobId }: { page: Page; jobId?: string }) {
       <main className="content">
         {page === "new" && <NewPage online={online} />}
         {page === "history" && <HistoryPage />}
-        {page === "detail" && jobId && <JobPage id={jobId} />}
+        {page === "bookmarks" && <BookmarksPage />}
+        {page === "detail" && jobId && <JobPage id={jobId} bookmarkId={bookmarkId} />}
         {page === "models" && <ModelsPage />}
         {page === "settings" && <SettingsPage />}
       </main>

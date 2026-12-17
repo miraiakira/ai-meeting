@@ -1,7 +1,14 @@
 export type Status = "pending" | "preprocessing" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
 export type Segment = { id: number; start: number; end: number; text: string };
+export type Bookmark = { id: string; start: number; end: number; text: string; note: string };
+export type SavedBookmark = Bookmark & { jobId: string; fileName: string; duration: number; audioAvailable: boolean };
 export type ReadingToken = { text: string; kana: string | null };
 export type SegmentReading = { id: number; tokens: ReadingToken[] };
+export type VideoState = {
+  status: "idle" | "preparing" | "ready" | "audio-only" | "failed";
+  audioOffset: number;
+  error: string | null;
+};
 
 export type Job = {
   id: string;
@@ -22,7 +29,7 @@ export type Job = {
   language: string;
   model: string;
 };
-export type Detail = Job & { segments: Segment[] };
+export type Detail = Job & { segments: Segment[]; bookmarks: Bookmark[] };
 export const modelNames = {
   "kotoba-whisper-v2.0": "Kotoba-Whisper v2.0",
   "ruby-asr-1.7b": "Ruby-ASR 1.7B",
@@ -76,6 +83,12 @@ export const active = (status: Status) => ["pending", "preprocessing", "running"
 export const url = (path: string) =>
   `http://127.0.0.1:${process.env.NEXT_PUBLIC_KOTOBA_API_PORT ?? "8000"}/api${path}`;
 
+export class ApiError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+  }
+}
+
 export async function api<T>(path: string, options?: RequestInit): Promise<T> {
   let response: Response;
   try {
@@ -86,9 +99,19 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
   }
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
-    throw Error(typeof data.detail === "string" ? data.detail : `请求失败（${response.status}）`);
+    throw new ApiError(response.status, typeof data.detail === "string" ? data.detail : `请求失败（${response.status}）`);
   }
   return (response.status === 204 || response.status === 202 ? undefined : await response.json()) as T;
+}
+
+export function editBookmark(id: string, note: string) {
+  return api<Bookmark>(`/bookmarks/${id}`, {
+    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ note }),
+  });
+}
+
+export function removeBookmark(id: string) {
+  return api<void>(`/bookmarks/${id}`, { method: "DELETE" });
 }
 
 export function upload(file: File, model: ModelName, vocabulary: string, onProgress: (progress: number) => void): Promise<Job> {

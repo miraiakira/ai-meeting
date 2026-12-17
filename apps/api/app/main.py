@@ -9,11 +9,13 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from app.api.local import router
 from app.core.config import Settings
 from app.repositories.jobs import Conflict, Missing, Repository
+from app.services.video import VideoPlayback
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     repository = Repository(settings)
+    video = VideoPlayback(repository)
     allowed = {
         f"http://{host}:{port}"
         for host in ("127.0.0.1", "localhost")
@@ -26,6 +28,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            video.close()
             repository.engine.dispose()
 
     app = FastAPI(
@@ -65,7 +68,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def conflict(_: Request, exc: Conflict) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, 409)
 
-    app.include_router(router(repository))
+    app.include_router(router(repository, video))
     return app
 
 

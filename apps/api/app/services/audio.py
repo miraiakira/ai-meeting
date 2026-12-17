@@ -64,13 +64,11 @@ def probe(path: Path) -> Media:
     raise MediaError("无法识别媒体或读取音轨时长。请选择受支持且包含音轨的文件。")
 
 
-def normalize(source: Path, output: Path, max_seconds: float, stop: Callable[[], bool]) -> int:
+def run_ffmpeg(source: Path, arguments: list[str], stop: Callable[[], bool]) -> int:
     try:
         with subprocess.Popen(
             ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", *LOCAL_INPUT,
-             "-i", str(source), "-map", "0:a:0", "-vn", "-sn", "-dn", "-map_metadata", "-1",
-             "-ac", "1", "-ar", str(RATE), "-c:a", "pcm_s16le",
-             "-t", str(max_seconds + 1), "-f", "wav", str(output)],
+             "-i", str(source), *arguments],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         ) as proc:
             try:
@@ -78,8 +76,7 @@ def normalize(source: Path, output: Path, max_seconds: float, stop: Callable[[],
                     if stop():
                         raise WorkStopped()
                     try:
-                        code = proc.wait(timeout=0.2)
-                        break
+                        return proc.wait(timeout=0.2)
                     except subprocess.TimeoutExpired:
                         continue
             finally:
@@ -88,6 +85,13 @@ def normalize(source: Path, output: Path, max_seconds: float, stop: Callable[[],
                     proc.wait()
     except FileNotFoundError:
         raise MediaError("找不到 FFmpeg。请运行 brew install ffmpeg。") from None
+
+
+def normalize(source: Path, output: Path, max_seconds: float, stop: Callable[[], bool]) -> int:
+    code = run_ffmpeg(source, [
+        "-map", "0:a:0", "-vn", "-sn", "-dn", "-map_metadata", "-1", "-ac", "1", "-ar", str(RATE),
+        "-c:a", "pcm_s16le", "-t", str(max_seconds + 1), "-f", "wav", str(output),
+    ], stop)
     if code:
         raise MediaError("无法转换音轨。请检查媒体文件和剩余磁盘空间。")
     frames = wav_frames(output)

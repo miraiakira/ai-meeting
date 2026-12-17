@@ -294,6 +294,18 @@ a.breadcrumb:hover { color: var(--accent-text); }
 .player-time { color: var(--muted); }
 .audio-controls input[type="range"] { min-width: 34px; flex: 1; accent-color: var(--accent); }
 .audio-controls select { background: var(--canvas); border: 1px solid var(--line); border-radius: 8px; color: var(--text); padding: 5px 8px; font-size: 12px; }
+.transcription-video {
+  display: block; width: 100%; height: clamp(210px, 41vh, 465px); object-fit: contain;
+  background: #101211; border-radius: 11px; margin-bottom: 12px;
+}
+.transcription-video::cue { font-size: clamp(16px, 2.1vw, 27px); background-color: #111e; color: #fff; }
+.audio-card:fullscreen { display: flex; flex-direction: column; margin: 0; border: 0; border-radius: 0; }
+.audio-card:fullscreen .transcription-video { height: 0; flex: 1; }
+.caption-toggle[aria-pressed="true"], .follow-transcript[aria-pressed="true"] {
+  color: var(--accent-text); background: var(--accent-wash);
+}
+.video-error { margin-bottom: 12px; }
+.video-error .alert { margin: 0; }
 
 .transcript-toolbar { padding: 15px 19px 12px; }
 .transcript-search { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 0 19px 14px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; }
@@ -311,14 +323,19 @@ a.breadcrumb:hover { color: var(--accent-text); }
 .export-list a { display: block; border-radius: 6px; padding: 7px 9px; font-size: 12px; white-space: nowrap; }
 .export-list a:hover { background: var(--accent-wash); color: var(--accent-text); }
 .segments { padding: 0; list-style: none; }
+.scrolling-transcript { max-height: clamp(190px, 35vh, 390px); overflow-y: auto; scrollbar-gutter: stable; }
+.scrolling-transcript:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .segment {
-  display: grid; grid-template-columns: 165px minmax(0, 1fr) 34px; align-items: start; gap: 10px;
+  display: grid; grid-template-columns: 165px minmax(0, 1fr) auto; align-items: start; gap: 10px;
   padding: 11px 14px 11px 16px; border-left: 3px solid transparent;
 }
 .segment + .segment { border-top: 1px solid var(--line); }
 .segment:last-child { border-bottom-left-radius: 16px; border-bottom-right-radius: 16px; }
-.segment.active-segment { border-left-color: var(--accent); background: var(--drop); }
+.segment.active-segment, .segment:focus { border-left-color: var(--accent); background: var(--drop); }
+.segment:focus, .audio-card:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
 .segment-timing { display: flex; align-items: center; gap: 5px; }
+.segment-actions { display: flex; gap: 3px; }
+.segment-actions .saved-segment { color: var(--accent-text); }
 .segment-loop.button-icon { width: 28px; min-height: 28px; flex: none; }
 .segment-loop[aria-pressed="true"] { color: var(--accent-text); background: var(--accent-wash); }
 .timestamp {
@@ -327,11 +344,14 @@ a.breadcrumb:hover { color: var(--accent-text); }
   white-space: nowrap; border-radius: 6px;
 }
 .timestamp:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }
-.segment p {
+.transcript-line {
   white-space: pre-wrap; overflow-wrap: anywhere; padding-top: 5px; font-size: 14px; line-height: 1.65;
   font-family: "Hiragino Sans", "Yu Gothic", system-ui, sans-serif;
+  min-width: 0;
 }
-.segment p.kana-transcript { line-height: 2.05; }
+.transcript-line.kana-transcript { line-height: 2.05; }
+button.transcript-line { text-align: start; border-radius: 5px; }
+button.transcript-line:hover { color: var(--accent-text); }
 .kana-transcript ruby { ruby-position: over; }
 .kana-transcript rt { color: var(--accent-text); font-size: 0.69em; line-height: 1.1; user-select: none; }
 .transcript-word { display: inline-block; margin-inline-end: 0.23em; max-width: 100%; }
@@ -351,6 +371,25 @@ mark { background: var(--warning-bg); color: var(--warning); border-radius: 2px;
 .confirm::backdrop { background: #1320197d; backdrop-filter: blur(3px); }
 .confirm p { margin: 8px 0 20px; color: var(--muted); }
 .confirm .button-row { justify-content: flex-end; }
+.bookmarks { padding: 0; list-style: none; }
+.bookmarks li { display: grid; gap: 10px; padding: 16px 19px; }
+.bookmarks li + li { border-top: 1px solid var(--line); }
+.bookmark-meta {
+  display: flex; flex-wrap: wrap; gap: 3px 12px; color: var(--muted); font-size: 12px;
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+.bookmark-quote, .bookmark-note { white-space: pre-wrap; overflow-wrap: anywhere; }
+.bookmark-quote { line-height: 1.65; }
+.bookmark-note { color: var(--muted); border-left: 2px solid var(--line-strong); padding-left: 9px; }
+.bookmarks .audio-card { margin: 2px 0 0; }
+.bookmarks-error { padding: 0 19px 12px; }
+.bookmark-editor .bookmark-quote { max-height: 8rem; overflow: auto; }
+.bookmark-editor label { display: block; margin: 12px 0 5px; color: var(--muted); }
+.bookmark-editor textarea {
+  width: 100%; padding: 8px; margin-bottom: 12px; resize: vertical;
+  background: var(--canvas); border: 1px solid var(--line-strong); border-radius: 8px;
+}
+.bookmark-editor .remove-bookmark { margin-inline-end: auto; }
 
 @media (max-width: 1050px) {
   .shell { grid-template-columns: 200px minmax(0, 1fr); }
@@ -378,10 +417,14 @@ mark { background: var(--warning-bg); color: var(--warning); border-radius: 2px;
   .job-date { display: none; }
   .job-row { gap: 7px; padding-inline: 10px; }
   .file-icon { height: 30px; width: 30px; }
-  .segment { grid-template-columns: minmax(0, 1fr) 30px; gap: 4px 6px; }
-  .segment p, .segment-edit { grid-column: 1; grid-row: 2; }
-  .segment > .button-icon { grid-column: 2; grid-row: 1; }
+  .segment { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 6px; }
+  .transcript-line, .segment-edit { grid-column: 1 / -1; grid-row: 2; }
+  .segment-actions { grid-column: 2; grid-row: 1; }
+  .segment-actions .button-icon { width: 28px; min-height: 32px; }
   .audio-controls { gap: 6px; }
+  .audio-controls .caption-toggle, .audio-controls [aria-label="全屏"] { width: 27px; }
+  .audio-controls:has(.caption-toggle) { flex-wrap: wrap; }
+  .transcription-video { height: clamp(145px, 34vh, 310px); }
   .detail-bottom { flex-wrap: wrap; }
   .drop-zone { min-height: 218px; padding-inline: 12px; }
 }
